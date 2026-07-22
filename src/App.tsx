@@ -3,6 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { TextLayer } from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import type { PDFDocumentProxy, PDFPageProxy, TextContent } from 'pdfjs-dist/types/src/display/api';
+import type { PageViewport } from 'pdfjs-dist/types/src/display/display_utils';
 import type { EvaluationsByMode, InteractionMode, Markup, MarkupColor, MarkupType, PageSize, Point, ViewMode } from './types';
 import { clamp, clientToPdf, clientToViewer, normalizeMinimumRect, rectFromPoints, zoomAtViewerPoint } from './lib/coordinates';
 import { generateCopilotContext, modeLabel } from './lib/context';
@@ -20,6 +21,7 @@ const defaultPageSize: PageSize = { width: 595, height: 842 };
 
 interface DomMetrics { canvasCount: number; textLayerContainerCount: number; textLayerSpanCount: number; domPdfTextLength: number; extractedTextLength: number; contextDomLength: number; currentMarkupCount: number }
 interface PdfRenderTask { promise: Promise<void>; cancel: () => void }
+interface TextLayerSource { textContent: TextContent; viewport: PageViewport }
 
 export default function App() {
   const [mode, setMode] = useState<ViewMode>('canvas');
@@ -42,6 +44,7 @@ export default function App() {
   const [expanded, setExpanded] = useState(false);
   const [evaluations, setEvaluations] = useState<EvaluationsByMode>(createInitialEvaluations);
   const [domMetrics, setDomMetrics] = useState<DomMetrics>({ canvasCount: 0, textLayerContainerCount: 0, textLayerSpanCount: 0, domPdfTextLength: 0, extractedTextLength: 0, contextDomLength: 0, currentMarkupCount: 0 });
+  const [textLayerSource, setTextLayerSource] = useState<TextLayerSource | null>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -51,6 +54,7 @@ export default function App() {
   const panStart = useRef<{ pointer: Point; pan: Point } | null>(null);
   const renderTask = useRef<PdfRenderTask | null>(null);
   const textLayer = useRef<TextLayer | null>(null);
+  const measureDomRef = useRef<() => void>(() => undefined);
 
   const currentMarkups = useMemo(() => markups.filter((m) => m.page === page), [markups, page]);
   const currentEvaluation = evaluations[mode];
@@ -73,6 +77,8 @@ export default function App() {
     });
   }, [currentMarkups.length, mode, pageText.length]);
 
+  useEffect(() => { measureDomRef.current = measureDom; }, [measureDom]);
+
   const loadArrayBuffer = useCallback(async (data: ArrayBuffer, name: string) => {
     const doc = await pdfjsLib.getDocument({ data }).promise;
     setPdf(doc); setFileName(name); setTotalPages(doc.numPages); setPage(1); setPan({ x: 0, y: 0 }); setZoom(1); setMarkups([]); setSelected(null); setEvaluations(createInitialEvaluations());
@@ -90,9 +96,9 @@ export default function App() {
 
   useEffect(() => {
     let cancelled = false;
-    renderTask.current?.cancel(); textLayer.current?.cancel(); textRef.current?.replaceChildren();
+    renderTask.current?.cancel();
     async function render() {
-      if (!pdf || !canvasRef.current) { setPageText(''); return; }
+      if (!pdf || !canvasRef.current) { setPageText(''); setTextLayerSource(null); return; }
       const pdfPage: PDFPageProxy = await pdf.getPage(page);
       const viewport = pdfPage.getViewport({ scale: 1 });
       if (cancelled) return;
@@ -108,22 +114,32 @@ export default function App() {
       await task.promise;
       const textContent: TextContent = await pdfPage.getTextContent();
       const extracted = textContent.items.map((item) => 'str' in item ? item.str : '').join(' ');
-      if (!cancelled) setPageText(extracted);
-      if (textRef.current) {
-        textRef.current.replaceChildren();
-        if (shouldRenderTextLayer(mode)) {
-          const layer = new TextLayer({ textContentSource: textContent, container: textRef.current, viewport });
-          textLayer.current = layer;
-          await layer.render();
-        }
+      if (!cancelled) {
+        setPageText(extracted);
+        setTextLayerSource({ textContent, viewport });
       }
-      if (!cancelled) requestAnimationFrame(measureDom);
     }
     render().catch((error: unknown) => { if (!cancelled && !(error instanceof Error && error.name === 'RenderingCancelledException')) console.error('PDF render failed', error); });
-    return () => { cancelled = true; renderTask.current?.cancel(); textLayer.current?.cancel(); };
-  }, [pdf, page, mode, measureDom]);
+    return () => { cancelled = true; renderTask.current?.cancel(); };
+  }, [pdf, page]);
 
-  useEffect(() => { requestAnimationFrame(measureDom); }, [measureDom, context, zoom, pan]);
+  useEffect(() => {
+    let cancelled = false;
+    textLayer.current?.cancel();
+    textLayer.current = null;
+    textRef.current?.replaceChildren();
+    async function renderTextLayer() {
+      if (!textLayerSource || !textRef.current || !shouldRenderTextLayer(mode)) return;
+      const layer = new TextLayer({ textContentSource: textLayerSource.textContent, container: textRef.current, viewport: textLayerSource.viewport });
+      textLayer.current = layer;
+      await layer.render();
+      if (!cancelled) requestAnimationFrame(() => measureDomRef.current());
+    }
+    renderTextLayer().catch((error: unknown) => { if (!cancelled && !(error instanceof Error && error.name === 'RenderingCancelledException')) console.error('Text layer render failed', error); });
+    return () => { cancelled = true; textLayer.current?.cancel(); };
+  }, [textLayerSource, mode]);
+
+  useEffect(() => { requestAnimationFrame(measureDom); }, [measureDom, context, zoom, pan, textLayerSource]);
 
   const fitWidth = useCallback(() => { setZoom(clamp((viewerSize.width - 48) / pageSize.width, 0.25, 8)); setPan({ x: 0, y: 0 }); }, [pageSize.width, viewerSize.width]);
   const resetView = () => { setZoom(1); setPan({ x: 0, y: 0 }); };
