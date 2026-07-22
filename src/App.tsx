@@ -135,21 +135,33 @@ export default function App() {
     const next = zoomAtViewerPoint(transform, viewerPoint, zoom * (e.deltaY < 0 ? 1.12 : 0.88));
     setZoom(next.zoom); setPan(next.pan);
   }
+  function releasePointerCaptureSafely(e: React.PointerEvent) {
+    const viewer = viewerRef.current;
+    if (viewer?.hasPointerCapture(e.pointerId)) {
+      viewer.releasePointerCapture(e.pointerId);
+    }
+  }
+
+  function clearPointerInteraction() {
+    setDraft(null); dragStart.current = null; dragStartClient.current = null; panStart.current = null;
+  }
+
   function startPointer(e: React.PointerEvent) {
     const viewer = viewerRef.current;
     if (e.button === 1) {
+      if (!viewer) return;
       e.preventDefault();
-      viewer?.setPointerCapture(e.pointerId);
       panStart.current = { pointer: { x: e.clientX, y: e.clientY }, pan };
+      viewer.setPointerCapture(e.pointerId);
       return;
     }
-    if (e.button !== 0 || !pdf || interactionMode !== 'Draw Markup') return;
-    e.preventDefault();
-    viewer?.setPointerCapture(e.pointerId);
-    const rect = viewer?.getBoundingClientRect(); if (!rect) return;
+    if (e.button !== 0 || !pdf || interactionMode !== 'Draw Markup' || !viewer) return;
+    const rect = viewer.getBoundingClientRect();
     const p = clientToPdf({ x: e.clientX, y: e.clientY }, rect, transform);
+    e.preventDefault();
     dragStart.current = p;
     dragStartClient.current = { x: e.clientX, y: e.clientY };
+    viewer.setPointerCapture(e.pointerId);
     const initial = normalizeMinimumRect({ x: p.x, y: p.y, width: 1, height: 1 });
     setDraft({ id: crypto.randomUUID(), type: tool, page, color, comment, rect: initial, end: tool === 'Arrow' ? { ...p } : undefined });
   }
@@ -160,17 +172,22 @@ export default function App() {
     const p = clientToPdf({ x: e.clientX, y: e.clientY }, rect, transform);
     setDraft({ ...draft, rect: normalizeMinimumRect(rectFromPoints(dragStart.current, p)), end: tool === 'Arrow' ? p : undefined });
   }
-  function endPointer(e?: React.PointerEvent) {
-    if (e && viewerRef.current?.hasPointerCapture(e.pointerId)) viewerRef.current.releasePointerCapture(e.pointerId);
+  function endPointer(e: React.PointerEvent) {
+    releasePointerCaptureSafely(e);
     if (draft) {
       const start = dragStartClient.current;
-      const distance = start ? Math.hypot(e ? e.clientX - start.x : 0, e ? e.clientY - start.y : 0) : 0;
+      const distance = start ? Math.hypot(e.clientX - start.x, e.clientY - start.y) : 0;
       if (draft.type === 'Text comment' || distance >= markupCommitDragThreshold) {
         setMarkups((m) => [...m, draft]);
         setSelected(draft.id);
       }
     }
-    setDraft(null); dragStart.current = null; dragStartClient.current = null; panStart.current = null;
+    clearPointerInteraction();
+  }
+
+  function cancelPointer(e: React.PointerEvent) {
+    releasePointerCaptureSafely(e);
+    clearPointerInteraction();
   }
   const deleteSelected = () => { if (selected) setMarkups((m) => m.filter((x) => x.id !== selected)); setSelected(null); };
   const copy = (text: string) => navigator.clipboard.writeText(text);
@@ -182,7 +199,7 @@ export default function App() {
       {modes.map((m) => <button key={m} className={mode === m ? 'active' : ''} onClick={() => setMode(m)}>{modeLabel(m)}</button>)}
       <button onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</button><input className="pageNo" type="number" value={page} min={1} max={totalPages || 1} onChange={(e) => setPage(clamp(Number(e.target.value), 1, totalPages || 1))} /><span>{page} / {totalPages}</span><button onClick={() => setPage((p) => Math.min(totalPages || 1, p + 1))}>Next</button>
       <span>Zoom {Math.round(zoom * 100)}%</span><button onClick={fitWidth}>Fit to Width</button><button onClick={resetView}>Reset View</button></header>
-    <main><section ref={viewerRef} className={`viewer ${interactionMode === 'Draw Markup' ? 'drawMode' : 'selectMode'}`} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); }} onDragOver={(e) => e.preventDefault()} onWheel={onWheel} onPointerDown={startPointer} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={endPointer}>
+    <main><section ref={viewerRef} className={`viewer ${interactionMode === 'Draw Markup' ? 'drawMode' : 'selectMode'}`} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); }} onDragOver={(e) => e.preventDefault()} onWheel={onWheel} onPointerDown={startPointer} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={cancelPointer}>
       {!pdf && <div className="drop">PDFを選択、ドラッグ＆ドロップ、またはLoad Sample PDFを押してください</div>}
       <div className="page" style={{ width: pageSize.width, height: pageSize.height, left: `calc(50% - ${pageSize.width / 2}px)`, top: `calc(50% - ${pageSize.height / 2}px)`, transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}><canvas ref={canvasRef} />{shouldRenderTextLayer(mode) && <div ref={textRef} className="textLayer" data-pdf-text-layer="true" />}
         <svg className="markupLayer">{[...currentMarkups, ...(draft ? [draft] : [])].map((m) => { const stroke = colors[m.color]; return <g key={m.id} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setSelected(m.id); }} className={selected === m.id ? 'selected' : ''}>{m.type === 'Arrow' ? <line x1={m.rect.x} y1={m.rect.y} x2={m.end?.x ?? m.rect.x + m.rect.width} y2={m.end?.y ?? m.rect.y + m.rect.height} stroke={stroke} markerEnd={`url(#arrow-${m.color})`} /> : m.type === 'Cloud' ? <path d={`M${m.rect.x},${m.rect.y + m.rect.height * 0.5} C${m.rect.x},${m.rect.y} ${m.rect.x + m.rect.width * 0.25},${m.rect.y} ${m.rect.x + m.rect.width * 0.3},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width * 0.45},${m.rect.y - 2} ${m.rect.x + m.rect.width * 0.65},${m.rect.y} ${m.rect.x + m.rect.width * 0.7},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.1} ${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.9} ${m.rect.x + m.rect.width * 0.72},${m.rect.y + m.rect.height * 0.85} C${m.rect.x + m.rect.width * 0.62},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.38},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.28},${m.rect.y + m.rect.height * 0.85} C${m.rect.x},${m.rect.y + m.rect.height * 0.9} ${m.rect.x},${m.rect.y + m.rect.height * 0.55} ${m.rect.x},${m.rect.y + m.rect.height * 0.5} Z`} fill="none" stroke={stroke} /> : m.type === 'Text comment' ? <text x={m.rect.x} y={m.rect.y + 16} fill={stroke}>{m.comment || 'Text comment'}</text> : <rect x={m.rect.x} y={m.rect.y} width={m.rect.width} height={m.rect.height} fill="none" stroke={stroke} />}{m.type !== 'Text comment' && m.comment && <text x={m.rect.x + 4} y={m.rect.y + 16} fill={stroke}>{m.comment}</text>}</g>;})}<defs>{Object.entries(colors).map(([name, stroke]) => <marker key={name} id={`arrow-${name}`} markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill={stroke} /></marker>)}</defs></svg></div></section>
