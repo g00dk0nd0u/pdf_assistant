@@ -1,0 +1,168 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import * as pdfjsLib from 'pdfjs-dist';
+import { TextLayer } from 'pdfjs-dist';
+import 'pdfjs-dist/web/pdf_viewer.css';
+import type { PDFDocumentProxy, PDFPageProxy, TextContent } from 'pdfjs-dist/types/src/display/api';
+import type { EvaluationsByMode, Markup, MarkupColor, MarkupType, PageSize, Point, ViewMode } from './types';
+import { clamp, clientToPdf, clientToViewer, normalizeMinimumRect, rectFromPoints, zoomAtViewerPoint } from './lib/coordinates';
+import { generateCopilotContext, modeLabel } from './lib/context';
+import { createInitialEvaluations, createReport } from './lib/report';
+import { shouldRenderCopilotContext, shouldRenderTextLayer } from './lib/domMode';
+import './styles.css';
+
+pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString();
+const colors: Record<MarkupColor, string> = { Red: '#e53935', Blue: '#1e88e5', Green: '#43a047' };
+const modes: ViewMode[] = ['canvas', 'text', 'context'];
+const defaultViewerSize: PageSize = { width: 900, height: 700 };
+const defaultPageSize: PageSize = { width: 595, height: 842 };
+
+interface DomMetrics { canvasCount: number; textLayerContainerCount: number; textLayerSpanCount: number; domPdfTextLength: number; extractedTextLength: number; contextDomLength: number; currentMarkupCount: number }
+interface PdfRenderTask { promise: Promise<void>; cancel: () => void }
+
+export default function App() {
+  const [mode, setMode] = useState<ViewMode>('canvas');
+  const [pdf, setPdf] = useState<PDFDocumentProxy | null>(null);
+  const [fileName, setFileName] = useState('');
+  const [page, setPage] = useState(1);
+  const [totalPages, setTotalPages] = useState(0);
+  const [pageSize, setPageSize] = useState<PageSize>(defaultPageSize);
+  const [viewerSize, setViewerSize] = useState<PageSize>(defaultViewerSize);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  const [pageText, setPageText] = useState('');
+  const [markups, setMarkups] = useState<Markup[]>([]);
+  const [tool, setTool] = useState<MarkupType>('Rectangle');
+  const [color, setColor] = useState<MarkupColor>('Red');
+  const [comment, setComment] = useState('Check stair clearance');
+  const [selected, setSelected] = useState<string | null>(null);
+  const [draft, setDraft] = useState<Markup | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const [evaluations, setEvaluations] = useState<EvaluationsByMode>(createInitialEvaluations);
+  const [domMetrics, setDomMetrics] = useState<DomMetrics>({ canvasCount: 0, textLayerContainerCount: 0, textLayerSpanCount: 0, domPdfTextLength: 0, extractedTextLength: 0, contextDomLength: 0, currentMarkupCount: 0 });
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textRef = useRef<HTMLDivElement>(null);
+  const viewerRef = useRef<HTMLDivElement>(null);
+  const contextRef = useRef<HTMLPreElement>(null);
+  const dragStart = useRef<Point | null>(null);
+  const panStart = useRef<{ mouse: Point; pan: Point } | null>(null);
+  const renderTask = useRef<PdfRenderTask | null>(null);
+  const textLayer = useRef<TextLayer | null>(null);
+
+  const currentMarkups = useMemo(() => markups.filter((m) => m.page === page), [markups, page]);
+  const currentEvaluation = evaluations[mode];
+  const context = useMemo(() => generateCopilotContext({ fileName, page, totalPages, mode, zoom, currentPageText: pageText, markups }), [fileName, page, totalPages, mode, zoom, pageText, markups]);
+  const transform = useMemo(() => ({ viewerSize, pageSize, zoom, pan }), [viewerSize, pageSize, zoom, pan]);
+
+  const measureDom = useCallback(() => {
+    const viewer = viewerRef.current;
+    const contextText = shouldRenderCopilotContext(mode) ? contextRef.current?.textContent ?? '' : '';
+    const textContainer = viewer?.querySelector('[data-pdf-text-layer="true"]') ?? null;
+    const textLayerText = textContainer?.textContent ?? '';
+    setDomMetrics({
+      canvasCount: viewer?.querySelectorAll('canvas').length ?? 0,
+      textLayerContainerCount: textContainer ? 1 : 0,
+      textLayerSpanCount: textContainer?.querySelectorAll('span').length ?? 0,
+      domPdfTextLength: shouldRenderTextLayer(mode) ? textLayerText.length : 0,
+      extractedTextLength: pageText.length,
+      contextDomLength: contextText.length,
+      currentMarkupCount: currentMarkups.length,
+    });
+  }, [currentMarkups.length, mode, pageText.length]);
+
+  const loadArrayBuffer = useCallback(async (data: ArrayBuffer, name: string) => {
+    const doc = await pdfjsLib.getDocument({ data }).promise;
+    setPdf(doc); setFileName(name); setTotalPages(doc.numPages); setPage(1); setPan({ x: 0, y: 0 }); setZoom(1); setMarkups([]); setSelected(null); setEvaluations(createInitialEvaluations());
+  }, []);
+  const loadFile = useCallback((file: File) => file.arrayBuffer().then((data) => loadArrayBuffer(data, file.name)), [loadArrayBuffer]);
+  const loadSample = useCallback(async () => { const response = await fetch('/sample-edge-copilot.pdf'); await loadArrayBuffer(await response.arrayBuffer(), 'sample-edge-copilot.pdf'); }, [loadArrayBuffer]);
+
+  useEffect(() => {
+    const viewer = viewerRef.current;
+    if (!viewer) return undefined;
+    const observer = new ResizeObserver(([entry]) => setViewerSize({ width: entry.contentRect.width, height: entry.contentRect.height }));
+    observer.observe(viewer);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    renderTask.current?.cancel(); textLayer.current?.cancel(); textRef.current?.replaceChildren();
+    async function render() {
+      if (!pdf || !canvasRef.current) { setPageText(''); return; }
+      const pdfPage: PDFPageProxy = await pdf.getPage(page);
+      const viewport = pdfPage.getViewport({ scale: 1 });
+      if (cancelled) return;
+      setPageSize({ width: viewport.width, height: viewport.height });
+      const outputScale = window.devicePixelRatio || 1;
+      const canvas = canvasRef.current;
+      canvas.width = Math.floor(viewport.width * outputScale);
+      canvas.height = Math.floor(viewport.height * outputScale);
+      canvas.style.width = `${viewport.width}px`; canvas.style.height = `${viewport.height}px`;
+      const ctx = canvas.getContext('2d'); if (!ctx) return;
+      const task = pdfPage.render({ canvasContext: ctx, viewport, transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : undefined }) as PdfRenderTask;
+      renderTask.current = task;
+      await task.promise;
+      const textContent: TextContent = await pdfPage.getTextContent();
+      const extracted = textContent.items.map((item) => 'str' in item ? item.str : '').join(' ');
+      if (!cancelled) setPageText(extracted);
+      if (textRef.current) {
+        textRef.current.replaceChildren();
+        if (shouldRenderTextLayer(mode)) {
+          const layer = new TextLayer({ textContentSource: textContent, container: textRef.current, viewport });
+          textLayer.current = layer;
+          await layer.render();
+        }
+      }
+      if (!cancelled) requestAnimationFrame(measureDom);
+    }
+    render().catch((error: unknown) => { if (!cancelled && !(error instanceof Error && error.name === 'RenderingCancelledException')) console.error('PDF render failed', error); });
+    return () => { cancelled = true; renderTask.current?.cancel(); textLayer.current?.cancel(); };
+  }, [pdf, page, mode, measureDom]);
+
+  useEffect(() => { requestAnimationFrame(measureDom); }, [measureDom, context, zoom, pan]);
+
+  const fitWidth = useCallback(() => { setZoom(clamp((viewerSize.width - 48) / pageSize.width, 0.25, 8)); setPan({ x: 0, y: 0 }); }, [pageSize.width, viewerSize.width]);
+  const resetView = () => { setZoom(1); setPan({ x: 0, y: 0 }); };
+
+  function onWheel(e: React.WheelEvent) {
+    e.preventDefault();
+    const rect = viewerRef.current?.getBoundingClientRect(); if (!rect) return;
+    const viewerPoint = clientToViewer({ x: e.clientX, y: e.clientY }, rect);
+    const next = zoomAtViewerPoint(transform, viewerPoint, zoom * (e.deltaY < 0 ? 1.12 : 0.88));
+    setZoom(next.zoom); setPan(next.pan);
+  }
+  function startPointer(e: React.MouseEvent) {
+    if (e.button === 1) { e.preventDefault(); panStart.current = { mouse: { x: e.clientX, y: e.clientY }, pan }; return; }
+    if (e.button !== 0 || !pdf) return;
+    const rect = viewerRef.current?.getBoundingClientRect(); if (!rect) return;
+    const p = clientToPdf({ x: e.clientX, y: e.clientY }, rect, transform);
+    dragStart.current = p;
+    const initial = normalizeMinimumRect({ x: p.x, y: p.y, width: 1, height: 1 });
+    setDraft({ id: crypto.randomUUID(), type: tool, page, color, comment, rect: initial, end: tool === 'Arrow' ? { ...p } : undefined });
+  }
+  function movePointer(e: React.MouseEvent) {
+    if (panStart.current) { setPan({ x: panStart.current.pan.x + e.clientX - panStart.current.mouse.x, y: panStart.current.pan.y + e.clientY - panStart.current.mouse.y }); return; }
+    if (!dragStart.current || !draft) return;
+    const rect = viewerRef.current?.getBoundingClientRect(); if (!rect) return;
+    const p = clientToPdf({ x: e.clientX, y: e.clientY }, rect, transform);
+    setDraft({ ...draft, rect: normalizeMinimumRect(rectFromPoints(dragStart.current, p)), end: tool === 'Arrow' ? p : undefined });
+  }
+  function endPointer() { if (draft) { setMarkups((m) => [...m, draft]); setSelected(draft.id); } setDraft(null); dragStart.current = null; panStart.current = null; }
+  const deleteSelected = () => { if (selected) setMarkups((m) => m.filter((x) => x.id !== selected)); setSelected(null); };
+  const copy = (text: string) => navigator.clipboard.writeText(text);
+  const updateEvaluation = (patch: Partial<typeof currentEvaluation>) => setEvaluations((prev) => ({ ...prev, [mode]: { ...prev[mode], ...patch } }));
+  const downloadReport = () => { const blob = new Blob([JSON.stringify(createReport({ fileName, mode, page, extractedTextLength: pageText.length, domPdfTextLength: domMetrics.domPdfTextLength, contextDomLength: domMetrics.contextDomLength, markups: currentMarkups, evaluations }), null, 2)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `edge-copilot-pdf-report-${Date.now()}.json`; a.click(); URL.revokeObjectURL(a.href); };
+
+  return <div className="app" onMouseUp={endPointer}>
+    <header><input type="file" accept="application/pdf" onChange={(e) => e.target.files?.[0] && loadFile(e.target.files[0])} /><button onClick={loadSample}>Load Sample PDF</button>
+      {modes.map((m) => <button key={m} className={mode === m ? 'active' : ''} onClick={() => setMode(m)}>{modeLabel(m)}</button>)}
+      <button onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</button><input className="pageNo" type="number" value={page} min={1} max={totalPages || 1} onChange={(e) => setPage(clamp(Number(e.target.value), 1, totalPages || 1))} /><span>{page} / {totalPages}</span><button onClick={() => setPage((p) => Math.min(totalPages || 1, p + 1))}>Next</button>
+      <span>Zoom {Math.round(zoom * 100)}%</span><button onClick={fitWidth}>Fit to Width</button><button onClick={resetView}>Reset View</button></header>
+    <main><section ref={viewerRef} className="viewer" onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); }} onDragOver={(e) => e.preventDefault()} onWheel={onWheel} onMouseDown={startPointer} onMouseMove={movePointer}>
+      {!pdf && <div className="drop">PDFを選択、ドラッグ＆ドロップ、またはLoad Sample PDFを押してください</div>}
+      <div className="page" style={{ width: pageSize.width, height: pageSize.height, left: `calc(50% - ${pageSize.width / 2}px)`, top: `calc(50% - ${pageSize.height / 2}px)`, transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}><canvas ref={canvasRef} />{shouldRenderTextLayer(mode) && <div ref={textRef} className="textLayer" data-pdf-text-layer="true" />}
+        <svg className="markupLayer">{[...currentMarkups, ...(draft ? [draft] : [])].map((m) => { const stroke = colors[m.color]; return <g key={m.id} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setSelected(m.id); }} className={selected === m.id ? 'selected' : ''}>{m.type === 'Arrow' ? <line x1={m.rect.x} y1={m.rect.y} x2={m.end?.x ?? m.rect.x + m.rect.width} y2={m.end?.y ?? m.rect.y + m.rect.height} stroke={stroke} markerEnd={`url(#arrow-${m.color})`} /> : m.type === 'Cloud' ? <path d={`M${m.rect.x},${m.rect.y + m.rect.height * 0.5} C${m.rect.x},${m.rect.y} ${m.rect.x + m.rect.width * 0.25},${m.rect.y} ${m.rect.x + m.rect.width * 0.3},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width * 0.45},${m.rect.y - 2} ${m.rect.x + m.rect.width * 0.65},${m.rect.y} ${m.rect.x + m.rect.width * 0.7},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.1} ${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.9} ${m.rect.x + m.rect.width * 0.72},${m.rect.y + m.rect.height * 0.85} C${m.rect.x + m.rect.width * 0.62},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.38},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.28},${m.rect.y + m.rect.height * 0.85} C${m.rect.x},${m.rect.y + m.rect.height * 0.9} ${m.rect.x},${m.rect.y + m.rect.height * 0.55} ${m.rect.x},${m.rect.y + m.rect.height * 0.5} Z`} fill="none" stroke={stroke} /> : m.type === 'Text comment' ? <text x={m.rect.x} y={m.rect.y + 16} fill={stroke}>{m.comment || 'Text comment'}</text> : <rect x={m.rect.x} y={m.rect.y} width={m.rect.width} height={m.rect.height} fill="none" stroke={stroke} />}{m.type !== 'Text comment' && m.comment && <text x={m.rect.x + 4} y={m.rect.y + 16} fill={stroke}>{m.comment}</text>}</g>;})}<defs>{Object.entries(colors).map(([name, stroke]) => <marker key={name} id={`arrow-${name}`} markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill={stroke} /></marker>)}</defs></svg></div></section>
+      <aside><h3>Markup Tools</h3><select value={tool} onChange={(e) => setTool(e.target.value as MarkupType)}>{(['Rectangle','Arrow','Cloud','Text comment'] as MarkupType[]).map((t)=><option key={t}>{t}</option>)}</select><select value={color} onChange={(e) => setColor(e.target.value as MarkupColor)}>{(['Red','Blue','Green'] as MarkupColor[]).map((c)=><option key={c}>{c}</option>)}</select><textarea value={comment} onChange={(e)=>setComment(e.target.value)} /><button onClick={deleteSelected}>Delete Selected</button><button onClick={()=>copy(pageText)}>Copy Current Page Text</button><button onClick={()=>copy(context)}>Copy Copilot Context</button><button onClick={downloadReport}>Download Test Report</button><div className="dom"><b>DOM検証</b><span>Canvas count: {domMetrics.canvasCount}</span><span>Text Layer container count: {domMetrics.textLayerContainerCount}</span><span>Text Layer span count: {domMetrics.textLayerSpanCount}</span><span>DOM PDF text chars: {domMetrics.domPdfTextLength}</span><span>Extracted PDF text chars: {domMetrics.extractedTextLength}</span><span>Copilot Context DOM chars: {domMetrics.contextDomLength}</span><span>Current markup count: {domMetrics.currentMarkupCount}</span></div><h3>Report Inputs ({modeLabel(mode)})</h3><textarea placeholder="Copilot回答" value={currentEvaluation.copilotAnswer} onChange={(e)=>updateEvaluation({ copilotAnswer: e.target.value })} />{[['pdfTextReadable','PDF本文を読めた'],['japaneseReadable','日本語を読めた'],['drawingRecognized','図面内容を認識した'],['markupTypeReadable','マークアップ種類を読めた'],['markupCommentReadable','マークアップコメントを読めた'],['coordinateReadable','座標情報を読めた'],['hallucinationOrMisrecognition','誤認識があった']] .map(([key,label]) => <label key={key}><input type="checkbox" checked={Boolean(currentEvaluation[key as keyof typeof currentEvaluation])} onChange={(e)=>updateEvaluation({ [key]: e.target.checked })} /> {label}</label>)}<textarea placeholder="自由記述メモ" value={currentEvaluation.notes} onChange={(e)=>updateEvaluation({ notes: e.target.value })} /></aside></main>
+    {shouldRenderCopilotContext(mode) && <footer><button onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse' : 'Expand'} Copilot Context</button><pre ref={contextRef} className={expanded ? 'expanded' : ''}>{context}</pre></footer>}
+  </div>;
+}
