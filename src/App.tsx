@@ -97,6 +97,10 @@ export default function App() {
   useEffect(() => {
     let cancelled = false;
     renderTask.current?.cancel();
+    setTextLayerSource(null);
+    textLayer.current?.cancel();
+    textLayer.current = null;
+    textRef.current?.replaceChildren();
     async function render() {
       if (!pdf || !canvasRef.current) { setPageText(''); setTextLayerSource(null); return; }
       const pdfPage: PDFPageProxy = await pdf.getPage(page);
