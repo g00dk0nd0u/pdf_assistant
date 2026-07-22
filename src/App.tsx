@@ -3,7 +3,7 @@ import * as pdfjsLib from 'pdfjs-dist';
 import { TextLayer } from 'pdfjs-dist';
 import 'pdfjs-dist/web/pdf_viewer.css';
 import type { PDFDocumentProxy, PDFPageProxy, TextContent } from 'pdfjs-dist/types/src/display/api';
-import type { EvaluationsByMode, Markup, MarkupColor, MarkupType, PageSize, Point, ViewMode } from './types';
+import type { EvaluationsByMode, InteractionMode, Markup, MarkupColor, MarkupType, PageSize, Point, ViewMode } from './types';
 import { clamp, clientToPdf, clientToViewer, normalizeMinimumRect, rectFromPoints, zoomAtViewerPoint } from './lib/coordinates';
 import { generateCopilotContext, modeLabel } from './lib/context';
 import { createInitialEvaluations, createReport } from './lib/report';
@@ -13,6 +13,8 @@ import './styles.css';
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString();
 const colors: Record<MarkupColor, string> = { Red: '#e53935', Blue: '#1e88e5', Green: '#43a047' };
 const modes: ViewMode[] = ['canvas', 'text', 'context'];
+const interactionModes: InteractionMode[] = ['Select Text', 'Draw Markup'];
+const markupCommitDragThreshold = 5;
 const defaultViewerSize: PageSize = { width: 900, height: 700 };
 const defaultPageSize: PageSize = { width: 595, height: 842 };
 
@@ -31,6 +33,7 @@ export default function App() {
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [pageText, setPageText] = useState('');
   const [markups, setMarkups] = useState<Markup[]>([]);
+  const [interactionMode, setInteractionMode] = useState<InteractionMode>('Select Text');
   const [tool, setTool] = useState<MarkupType>('Rectangle');
   const [color, setColor] = useState<MarkupColor>('Red');
   const [comment, setComment] = useState('Check stair clearance');
@@ -44,7 +47,8 @@ export default function App() {
   const viewerRef = useRef<HTMLDivElement>(null);
   const contextRef = useRef<HTMLPreElement>(null);
   const dragStart = useRef<Point | null>(null);
-  const panStart = useRef<{ mouse: Point; pan: Point } | null>(null);
+  const dragStartClient = useRef<Point | null>(null);
+  const panStart = useRef<{ pointer: Point; pan: Point } | null>(null);
   const renderTask = useRef<PdfRenderTask | null>(null);
   const textLayer = useRef<TextLayer | null>(null);
 
@@ -131,38 +135,58 @@ export default function App() {
     const next = zoomAtViewerPoint(transform, viewerPoint, zoom * (e.deltaY < 0 ? 1.12 : 0.88));
     setZoom(next.zoom); setPan(next.pan);
   }
-  function startPointer(e: React.MouseEvent) {
-    if (e.button === 1) { e.preventDefault(); panStart.current = { mouse: { x: e.clientX, y: e.clientY }, pan }; return; }
-    if (e.button !== 0 || !pdf) return;
-    const rect = viewerRef.current?.getBoundingClientRect(); if (!rect) return;
+  function startPointer(e: React.PointerEvent) {
+    const viewer = viewerRef.current;
+    if (e.button === 1) {
+      e.preventDefault();
+      viewer?.setPointerCapture(e.pointerId);
+      panStart.current = { pointer: { x: e.clientX, y: e.clientY }, pan };
+      return;
+    }
+    if (e.button !== 0 || !pdf || interactionMode !== 'Draw Markup') return;
+    e.preventDefault();
+    viewer?.setPointerCapture(e.pointerId);
+    const rect = viewer?.getBoundingClientRect(); if (!rect) return;
     const p = clientToPdf({ x: e.clientX, y: e.clientY }, rect, transform);
     dragStart.current = p;
+    dragStartClient.current = { x: e.clientX, y: e.clientY };
     const initial = normalizeMinimumRect({ x: p.x, y: p.y, width: 1, height: 1 });
     setDraft({ id: crypto.randomUUID(), type: tool, page, color, comment, rect: initial, end: tool === 'Arrow' ? { ...p } : undefined });
   }
-  function movePointer(e: React.MouseEvent) {
-    if (panStart.current) { setPan({ x: panStart.current.pan.x + e.clientX - panStart.current.mouse.x, y: panStart.current.pan.y + e.clientY - panStart.current.mouse.y }); return; }
+  function movePointer(e: React.PointerEvent) {
+    if (panStart.current) { setPan({ x: panStart.current.pan.x + e.clientX - panStart.current.pointer.x, y: panStart.current.pan.y + e.clientY - panStart.current.pointer.y }); return; }
     if (!dragStart.current || !draft) return;
     const rect = viewerRef.current?.getBoundingClientRect(); if (!rect) return;
     const p = clientToPdf({ x: e.clientX, y: e.clientY }, rect, transform);
     setDraft({ ...draft, rect: normalizeMinimumRect(rectFromPoints(dragStart.current, p)), end: tool === 'Arrow' ? p : undefined });
   }
-  function endPointer() { if (draft) { setMarkups((m) => [...m, draft]); setSelected(draft.id); } setDraft(null); dragStart.current = null; panStart.current = null; }
+  function endPointer(e?: React.PointerEvent) {
+    if (e && viewerRef.current?.hasPointerCapture(e.pointerId)) viewerRef.current.releasePointerCapture(e.pointerId);
+    if (draft) {
+      const start = dragStartClient.current;
+      const distance = start ? Math.hypot(e ? e.clientX - start.x : 0, e ? e.clientY - start.y : 0) : 0;
+      if (draft.type === 'Text comment' || distance >= markupCommitDragThreshold) {
+        setMarkups((m) => [...m, draft]);
+        setSelected(draft.id);
+      }
+    }
+    setDraft(null); dragStart.current = null; dragStartClient.current = null; panStart.current = null;
+  }
   const deleteSelected = () => { if (selected) setMarkups((m) => m.filter((x) => x.id !== selected)); setSelected(null); };
   const copy = (text: string) => navigator.clipboard.writeText(text);
   const updateEvaluation = (patch: Partial<typeof currentEvaluation>) => setEvaluations((prev) => ({ ...prev, [mode]: { ...prev[mode], ...patch } }));
   const downloadReport = () => { const blob = new Blob([JSON.stringify(createReport({ fileName, mode, page, extractedTextLength: pageText.length, domPdfTextLength: domMetrics.domPdfTextLength, contextDomLength: domMetrics.contextDomLength, markups: currentMarkups, evaluations }), null, 2)], { type: 'application/json' }); const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `edge-copilot-pdf-report-${Date.now()}.json`; a.click(); URL.revokeObjectURL(a.href); };
 
-  return <div className="app" onMouseUp={endPointer}>
+  return <div className="app">
     <header><input type="file" accept="application/pdf" onChange={(e) => e.target.files?.[0] && loadFile(e.target.files[0])} /><button onClick={loadSample}>Load Sample PDF</button>
       {modes.map((m) => <button key={m} className={mode === m ? 'active' : ''} onClick={() => setMode(m)}>{modeLabel(m)}</button>)}
       <button onClick={() => setPage((p) => Math.max(1, p - 1))}>Prev</button><input className="pageNo" type="number" value={page} min={1} max={totalPages || 1} onChange={(e) => setPage(clamp(Number(e.target.value), 1, totalPages || 1))} /><span>{page} / {totalPages}</span><button onClick={() => setPage((p) => Math.min(totalPages || 1, p + 1))}>Next</button>
       <span>Zoom {Math.round(zoom * 100)}%</span><button onClick={fitWidth}>Fit to Width</button><button onClick={resetView}>Reset View</button></header>
-    <main><section ref={viewerRef} className="viewer" onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); }} onDragOver={(e) => e.preventDefault()} onWheel={onWheel} onMouseDown={startPointer} onMouseMove={movePointer}>
+    <main><section ref={viewerRef} className={`viewer ${interactionMode === 'Draw Markup' ? 'drawMode' : 'selectMode'}`} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); }} onDragOver={(e) => e.preventDefault()} onWheel={onWheel} onPointerDown={startPointer} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={endPointer}>
       {!pdf && <div className="drop">PDFを選択、ドラッグ＆ドロップ、またはLoad Sample PDFを押してください</div>}
       <div className="page" style={{ width: pageSize.width, height: pageSize.height, left: `calc(50% - ${pageSize.width / 2}px)`, top: `calc(50% - ${pageSize.height / 2}px)`, transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}><canvas ref={canvasRef} />{shouldRenderTextLayer(mode) && <div ref={textRef} className="textLayer" data-pdf-text-layer="true" />}
-        <svg className="markupLayer">{[...currentMarkups, ...(draft ? [draft] : [])].map((m) => { const stroke = colors[m.color]; return <g key={m.id} onMouseDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setSelected(m.id); }} className={selected === m.id ? 'selected' : ''}>{m.type === 'Arrow' ? <line x1={m.rect.x} y1={m.rect.y} x2={m.end?.x ?? m.rect.x + m.rect.width} y2={m.end?.y ?? m.rect.y + m.rect.height} stroke={stroke} markerEnd={`url(#arrow-${m.color})`} /> : m.type === 'Cloud' ? <path d={`M${m.rect.x},${m.rect.y + m.rect.height * 0.5} C${m.rect.x},${m.rect.y} ${m.rect.x + m.rect.width * 0.25},${m.rect.y} ${m.rect.x + m.rect.width * 0.3},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width * 0.45},${m.rect.y - 2} ${m.rect.x + m.rect.width * 0.65},${m.rect.y} ${m.rect.x + m.rect.width * 0.7},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.1} ${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.9} ${m.rect.x + m.rect.width * 0.72},${m.rect.y + m.rect.height * 0.85} C${m.rect.x + m.rect.width * 0.62},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.38},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.28},${m.rect.y + m.rect.height * 0.85} C${m.rect.x},${m.rect.y + m.rect.height * 0.9} ${m.rect.x},${m.rect.y + m.rect.height * 0.55} ${m.rect.x},${m.rect.y + m.rect.height * 0.5} Z`} fill="none" stroke={stroke} /> : m.type === 'Text comment' ? <text x={m.rect.x} y={m.rect.y + 16} fill={stroke}>{m.comment || 'Text comment'}</text> : <rect x={m.rect.x} y={m.rect.y} width={m.rect.width} height={m.rect.height} fill="none" stroke={stroke} />}{m.type !== 'Text comment' && m.comment && <text x={m.rect.x + 4} y={m.rect.y + 16} fill={stroke}>{m.comment}</text>}</g>;})}<defs>{Object.entries(colors).map(([name, stroke]) => <marker key={name} id={`arrow-${name}`} markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill={stroke} /></marker>)}</defs></svg></div></section>
-      <aside><h3>Markup Tools</h3><select value={tool} onChange={(e) => setTool(e.target.value as MarkupType)}>{(['Rectangle','Arrow','Cloud','Text comment'] as MarkupType[]).map((t)=><option key={t}>{t}</option>)}</select><select value={color} onChange={(e) => setColor(e.target.value as MarkupColor)}>{(['Red','Blue','Green'] as MarkupColor[]).map((c)=><option key={c}>{c}</option>)}</select><textarea value={comment} onChange={(e)=>setComment(e.target.value)} /><button onClick={deleteSelected}>Delete Selected</button><button onClick={()=>copy(pageText)}>Copy Current Page Text</button><button onClick={()=>copy(context)}>Copy Copilot Context</button><button onClick={downloadReport}>Download Test Report</button><div className="dom"><b>DOM検証</b><span>Canvas count: {domMetrics.canvasCount}</span><span>Text Layer container count: {domMetrics.textLayerContainerCount}</span><span>Text Layer span count: {domMetrics.textLayerSpanCount}</span><span>DOM PDF text chars: {domMetrics.domPdfTextLength}</span><span>Extracted PDF text chars: {domMetrics.extractedTextLength}</span><span>Copilot Context DOM chars: {domMetrics.contextDomLength}</span><span>Current markup count: {domMetrics.currentMarkupCount}</span></div><h3>Report Inputs ({modeLabel(mode)})</h3><textarea placeholder="Copilot回答" value={currentEvaluation.copilotAnswer} onChange={(e)=>updateEvaluation({ copilotAnswer: e.target.value })} />{[['pdfTextReadable','PDF本文を読めた'],['japaneseReadable','日本語を読めた'],['drawingRecognized','図面内容を認識した'],['markupTypeReadable','マークアップ種類を読めた'],['markupCommentReadable','マークアップコメントを読めた'],['coordinateReadable','座標情報を読めた'],['hallucinationOrMisrecognition','誤認識があった']] .map(([key,label]) => <label key={key}><input type="checkbox" checked={Boolean(currentEvaluation[key as keyof typeof currentEvaluation])} onChange={(e)=>updateEvaluation({ [key]: e.target.checked })} /> {label}</label>)}<textarea placeholder="自由記述メモ" value={currentEvaluation.notes} onChange={(e)=>updateEvaluation({ notes: e.target.value })} /></aside></main>
+        <svg className="markupLayer">{[...currentMarkups, ...(draft ? [draft] : [])].map((m) => { const stroke = colors[m.color]; return <g key={m.id} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setSelected(m.id); }} className={selected === m.id ? 'selected' : ''}>{m.type === 'Arrow' ? <line x1={m.rect.x} y1={m.rect.y} x2={m.end?.x ?? m.rect.x + m.rect.width} y2={m.end?.y ?? m.rect.y + m.rect.height} stroke={stroke} markerEnd={`url(#arrow-${m.color})`} /> : m.type === 'Cloud' ? <path d={`M${m.rect.x},${m.rect.y + m.rect.height * 0.5} C${m.rect.x},${m.rect.y} ${m.rect.x + m.rect.width * 0.25},${m.rect.y} ${m.rect.x + m.rect.width * 0.3},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width * 0.45},${m.rect.y - 2} ${m.rect.x + m.rect.width * 0.65},${m.rect.y} ${m.rect.x + m.rect.width * 0.7},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.1} ${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.9} ${m.rect.x + m.rect.width * 0.72},${m.rect.y + m.rect.height * 0.85} C${m.rect.x + m.rect.width * 0.62},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.38},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.28},${m.rect.y + m.rect.height * 0.85} C${m.rect.x},${m.rect.y + m.rect.height * 0.9} ${m.rect.x},${m.rect.y + m.rect.height * 0.55} ${m.rect.x},${m.rect.y + m.rect.height * 0.5} Z`} fill="none" stroke={stroke} /> : m.type === 'Text comment' ? <text x={m.rect.x} y={m.rect.y + 16} fill={stroke}>{m.comment || 'Text comment'}</text> : <rect x={m.rect.x} y={m.rect.y} width={m.rect.width} height={m.rect.height} fill="none" stroke={stroke} />}{m.type !== 'Text comment' && m.comment && <text x={m.rect.x + 4} y={m.rect.y + 16} fill={stroke}>{m.comment}</text>}</g>;})}<defs>{Object.entries(colors).map(([name, stroke]) => <marker key={name} id={`arrow-${name}`} markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill={stroke} /></marker>)}</defs></svg></div></section>
+      <aside><h3>Interaction Mode</h3><select value={interactionMode} onChange={(e) => setInteractionMode(e.target.value as InteractionMode)}>{interactionModes.map((m)=><option key={m}>{m}</option>)}</select><h3>Markup Tools</h3><select value={tool} onChange={(e) => setTool(e.target.value as MarkupType)}>{(['Rectangle','Arrow','Cloud','Text comment'] as MarkupType[]).map((t)=><option key={t}>{t}</option>)}</select><select value={color} onChange={(e) => setColor(e.target.value as MarkupColor)}>{(['Red','Blue','Green'] as MarkupColor[]).map((c)=><option key={c}>{c}</option>)}</select><textarea value={comment} onChange={(e)=>setComment(e.target.value)} /><button onClick={deleteSelected}>Delete Selected</button><button onClick={()=>copy(pageText)}>Copy Current Page Text</button><button onClick={()=>copy(context)}>Copy Copilot Context</button><button onClick={downloadReport}>Download Test Report</button><div className="dom"><b>DOM検証</b><span>Canvas count: {domMetrics.canvasCount}</span><span>Text Layer container count: {domMetrics.textLayerContainerCount}</span><span>Text Layer span count: {domMetrics.textLayerSpanCount}</span><span>DOM PDF text chars: {domMetrics.domPdfTextLength}</span><span>Extracted PDF text chars: {domMetrics.extractedTextLength}</span><span>Copilot Context DOM chars: {domMetrics.contextDomLength}</span><span>Current markup count: {domMetrics.currentMarkupCount}</span></div><h3>Report Inputs ({modeLabel(mode)})</h3><textarea placeholder="Copilot回答" value={currentEvaluation.copilotAnswer} onChange={(e)=>updateEvaluation({ copilotAnswer: e.target.value })} />{[['pdfTextReadable','PDF本文を読めた'],['japaneseReadable','日本語を読めた'],['drawingRecognized','図面内容を認識した'],['markupTypeReadable','マークアップ種類を読めた'],['markupCommentReadable','マークアップコメントを読めた'],['coordinateReadable','座標情報を読めた'],['hallucinationOrMisrecognition','誤認識があった']] .map(([key,label]) => <label key={key}><input type="checkbox" checked={Boolean(currentEvaluation[key as keyof typeof currentEvaluation])} onChange={(e)=>updateEvaluation({ [key]: e.target.checked })} /> {label}</label>)}<textarea placeholder="自由記述メモ" value={currentEvaluation.notes} onChange={(e)=>updateEvaluation({ notes: e.target.value })} /></aside></main>
     {shouldRenderCopilotContext(mode) && <footer><button onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse' : 'Expand'} Copilot Context</button><pre ref={contextRef} className={expanded ? 'expanded' : ''}>{context}</pre></footer>}
   </div>;
 }
