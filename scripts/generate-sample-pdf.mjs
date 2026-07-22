@@ -2,8 +2,8 @@ import fs from 'node:fs';
 fs.mkdirSync('public', { recursive: true });
 function esc(s){return s.replace(/[\\()]/g,'\\$&');}
 const pages = [
-['Edge Copilot PDF Reading Test - Page 1','Project code: EDGE-PDF-4729','Review status: Coordination Required','Stair Detail / Door Width / Fire Compartment','Stair width: 1200 mm','Door clear width: 900 mm','Japanese test text: 階段幅は1200 mm、ドア有効幅は900 mmです。防火区画の調整が必要です。','Unique page marker: EDGE-PAGE-1-CHECK'],
-['Fire Compartment Coordination - Page 2','Project code: EDGE-PDF-4729','Review status: Coordination Required','Stair Detail / Door Width / Fire Compartment','Stair width: 1200 mm','Door clear width: 900 mm','Japanese test text: 階段幅は1200 mm、ドア有効幅は900 mmです。防火区画の調整が必要です。','Unique page marker: EDGE-PAGE-2-CHECK']
+['Edge Copilot PDF Reading Test - Page 1','Project code: EDGE-PDF-4729','Review status: Coordination Required','Stair Detail / Door Width / Fire Compartment','Stair width: 1200 mm','Door clear width: 900 mm','Japanese test: not included in bundled sample; load a Japanese PDF separately for Japanese recognition checks.','Unique page marker: EDGE-PAGE-1-CHECK'],
+['Fire Compartment Coordination - Page 2','Project code: EDGE-PDF-4729','Review status: Coordination Required','Stair Detail / Door Width / Fire Compartment','Stair width: 1200 mm','Door clear width: 900 mm','Japanese test: not included in bundled sample; load a Japanese PDF separately for Japanese recognition checks.','Unique page marker: EDGE-PAGE-2-CHECK']
 ];
 const objs=[]; const add=(s)=>{objs.push(s);return objs.length};
 add('<< /Type /Catalog /Pages 2 0 R >>');

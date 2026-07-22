@@ -1,38 +1,60 @@
 # Edge Copilot PDF Reading Experiment
 
-Microsoft Edge Copilotサイドバーが、Webアプリ内PDFの本文・Text Layer・補助HTMLコンテキスト・検証用マークアップをどこまで読めるか比較するための最小構成アプリです。製品版PDFエディタではありません。
+Microsoft Edge Copilotサイドバーが、Webアプリ内PDFのCanvas、PDF.js Text Layer、補助HTML Contextをどのように扱うかを、同一PDFで比較検証するための最小構成アプリです。Copilotによる読み取りを保証するものではなく、読み取り結果を比較するための検証ツールです。
 
-## 起動方法
+## 推奨環境
+
+- Node.js 20 LTS以上
+- Microsoft Edge 最新安定版
+- Edge Copilotでページコンテキストを送信できる設定
+
+社内ポリシーやブラウザ管理設定により、Edgeのページコンテキスト共有が無効化される場合があります。その場合、Mode B/CでもCopilotがDOM内容を参照できない可能性があります。
+
+## 起動・確認コマンド
 
 ```bash
 npm install
 npm run dev
+npm run lint
+npm run test
+npm run build
 ```
 
-Edgeで表示されたローカルURLを開き、`Sample PDF`リンクから `public/sample-edge-copilot.pdf` を保存して読み込むか、任意のPDFをファイル選択/ドラッグ＆ドロップで読み込んでください。PDFはブラウザ内で処理され、外部サーバーへ送信されません。
+EdgeでViteのローカルURLを開き、`Load Sample PDF` を押すと同梱サンプルPDFを直接読み込めます。任意のローカルPDFも、従来どおりファイル選択またはドラッグ＆ドロップで読み込めます。PDFはブラウザ内で処理され、外部サーバーへ送信されません。
 
-## 機能
+## 3モードのDOM上の違い
+
+| Mode | DOM上に置くもの | DOM上に置かないもの |
+|---|---|---|
+| Mode A: Canvas Only | PDF Canvas、SVGマークアップ | PDF Text Layer、PDF本文HTML、Copilot Context、本文を含むラベル/title |
+| Mode B: Canvas + Text Layer | PDF Canvas、PDF.js Text Layer、SVGマークアップ | Copilot Context、PDF本文の重複HTML、マークアップ文章化 |
+| Mode C: Canvas + Text Layer + Copilot Context | PDF Canvas、PDF.js Text Layer、SVGマークアップ、Copilot Contextの`pre` | 仮想スクロール、`display:none`、`visibility:hidden`、`aria-hidden=true` |
+
+Mode CのCopilot Contextは高さ約32pxの`pre`として常に全文をDOMに置き、展開/縮小は高さだけを変更します。Mode C以外ではContext DOM要素自体を作成しません。
+
+## 主な機能
 
 - Vite + React + TypeScript + Mozilla PDF.js
-- Mode A: Canvas Only
-- Mode B: Canvas + Text Layer
-- Mode C: Canvas + Text Layer + Copilot Context
+- PDF.js Canvasレンダリング、Text Layer選択/コピー
 - 複数ページ、前後ページ移動、ページ番号入力
-- Canvasレンダリング、Text Layer選択/コピー、Fit to Width
 - ホイールでカーソル中心ズーム、中央ボタンドラッグでパン、25%〜800%ズーム
+- Fit to Width、Reset View
 - Rectangle / Arrow / Cloud / Text comment の検証用マークアップ
 - Mode Cで現在ページ本文、マークアップ、座標を読みやすいpreテキストに出力
 - DOM検証情報、コピー、JSONテストレポート保存
+- モード別のCopilot回答・評価入力欄
 
 ## Microsoft Edgeでの検証手順
 
-1. アプリをEdgeで開く。
-2. サンプルPDFを読み込む。
-3. `Canvas Only` を選ぶ。
-4. Edge Copilotサイドバーを開く。
-5. 下記の共通質問をする。
-6. Copilot回答を `Download Test Report` のJSON、または別メモに記録する。
-7. `Canvas + Text Layer`、`Canvas + Text Layer + Copilot Context` で同じ質問を繰り返す。
+1. `npm run dev` でアプリを起動し、EdgeでローカルURLを開く。
+2. Edgeの設定で、Copilotへページコンテキストを送信できる状態か確認する。
+3. `Load Sample PDF` を押してサンプルPDFを読み込む。
+4. `Canvas Only` を選ぶ。
+5. Edge Copilotサイドバーを開く。
+6. 下記の共通質問をする。
+7. 画面右側の評価入力欄にCopilot回答と判定を記録する。
+8. `Canvas + Text Layer`、`Canvas + Text Layer + Copilot Context` で同じ質問を繰り返す。
+9. `Download Test Report` でJSONを保存し、モード別の結果を比較する。
 
 ### Copilotへの共通質問
 
@@ -65,8 +87,11 @@ Edgeで表示されたローカルURLを開き、`Sample PDF`リンクから `pu
 - Door clear width: 900 mm
 - Review status: Coordination Required
 - Stair Detail、Door Width、Fire Compartment
-- 英語/日本語のテスト文章
 - 簡易階段図形と寸法風表示
+
+### サンプルPDFの日本語対応状況
+
+同梱サンプルPDFは、フォント埋め込みの再現性とライセンス問題を避けるため英語テキスト中心です。日本語認識を検証する場合は、日本語フォントが正しく埋め込まれた任意のPDFを別途読み込んでください。読めない日本語を同梱PDFに入れて「日本語対応」とは扱いません。
 
 再生成する場合:
 
@@ -74,9 +99,10 @@ Edgeで表示されたローカルURLを開き、`Sample PDF`リンクから `pu
 npm run generate:sample-pdf
 ```
 
-## 制約
+## 既知の制約
 
 - OCR、AI API、Copilot API、MCP、バックエンド、DB、認証はありません。
 - マークアップはPDFへ焼き込まず、React状態として現在セッション中のみ保持します。
 - Cloudは検証用の簡易SVGです。
-- サンプルPDFは追加ライブラリなしで生成する最小PDFのため、日本語フォント表示はEdge/PDF.js環境に依存する可能性があります。Copilot検証では任意の日本語PDFも併用できます。
+- Edge Copilotや組織ポリシーの仕様変更により、同じDOMでも読み取り結果が変わる可能性があります。
+- このアプリはCopilotによる読み取り可否を断定せず、3方式の比較検証を支援します。
