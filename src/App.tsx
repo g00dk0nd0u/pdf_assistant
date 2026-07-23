@@ -11,6 +11,16 @@ import { createInitialEvaluations, createReport } from './lib/report';
 import { shouldRenderCopilotContext, shouldRenderTextLayer } from './lib/domMode';
 import './styles.css';
 
+declare global {
+  interface ImportMetaEnv {
+    readonly BASE_URL: string;
+  }
+
+  interface ImportMeta {
+    readonly env: ImportMetaEnv;
+  }
+}
+
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.mjs', import.meta.url).toString();
 const colors: Record<MarkupColor, string> = { Red: '#e53935', Blue: '#1e88e5', Green: '#43a047' };
 const modes: ViewMode[] = ['canvas', 'text', 'context'];
@@ -46,6 +56,7 @@ export default function App() {
   const [evaluations, setEvaluations] = useState<EvaluationsByMode>(createInitialEvaluations);
   const [domMetrics, setDomMetrics] = useState<DomMetrics>({ canvasCount: 0, textLayerContainerCount: 0, textLayerSpanCount: 0, domPdfTextLength: 0, extractedTextLength: 0, contextDomLength: 0, currentMarkupCount: 0 });
   const [textLayerSource, setTextLayerSource] = useState<TextLayerSource | null>(null);
+  const [sampleLoadError, setSampleLoadError] = useState('');
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const textRef = useRef<HTMLDivElement>(null);
   const viewerRef = useRef<HTMLDivElement>(null);
@@ -85,10 +96,23 @@ export default function App() {
 
   const loadArrayBuffer = useCallback(async (data: ArrayBuffer, name: string) => {
     const doc = await pdfjsLib.getDocument({ data }).promise;
-    setPdf(doc); setFileName(name); setTotalPages(doc.numPages); setPage(1); setPan({ x: 0, y: 0 }); setZoom(1); setMarkups([]); setSelected(null); setEvaluations(createInitialEvaluations());
+    setPdf(doc); setFileName(name); setTotalPages(doc.numPages); setPage(1); setPan({ x: 0, y: 0 }); setZoom(1); setMarkups([]); setSelected(null); setEvaluations(createInitialEvaluations()); setSampleLoadError('');
   }, []);
   const loadFile = useCallback((file: File) => file.arrayBuffer().then((data) => loadArrayBuffer(data, file.name)), [loadArrayBuffer]);
-  const loadSample = useCallback(async () => { const response = await fetch('/sample-edge-copilot.pdf'); await loadArrayBuffer(await response.arrayBuffer(), 'sample-edge-copilot.pdf'); }, [loadArrayBuffer]);
+  const loadSample = useCallback(async () => {
+    const samplePdfUrl = `${import.meta.env.BASE_URL}sample-edge-copilot.pdf`;
+    try {
+      setSampleLoadError('');
+      const response = await fetch(samplePdfUrl);
+      if (!response.ok) {
+        throw new Error(`Failed to load sample PDF: HTTP ${response.status} ${response.statusText} from ${samplePdfUrl}`);
+      }
+      await loadArrayBuffer(await response.arrayBuffer(), 'sample-edge-copilot.pdf');
+    } catch (error) {
+      console.error('Sample PDF load failed', error);
+      setSampleLoadError('サンプルPDFを読み込めませんでした。');
+    }
+  }, [loadArrayBuffer]);
 
   useEffect(() => {
     const viewer = viewerRef.current;
@@ -245,7 +269,7 @@ export default function App() {
         {(['Rectangle','Arrow','Cloud','Text comment'] as MarkupType[]).map((t) => <button key={t} title={t} aria-label={t} aria-pressed={tool === t} className={`railButton markupTool ${tool === t ? 'active' : ''} ${interactionMode !== 'Draw Markup' ? 'muted' : ''}`} onClick={() => setTool(t)}><span>{t === 'Rectangle' ? '▭' : t === 'Arrow' ? '↗' : t === 'Cloud' ? '☁' : '※'}</span><small>{t === 'Text comment' ? 'Text' : t}</small></button>)}
       </nav>
       <section ref={viewerRef} className={`viewer ${interactionMode === 'Draw Markup' ? 'drawMode' : 'selectMode'}`} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) loadFile(f); }} onDragOver={(e) => e.preventDefault()} onWheel={onWheel} onPointerDown={startPointer} onPointerMove={movePointer} onPointerUp={endPointer} onPointerCancel={cancelPointer}>
-        {!pdf && <div className="drop"><strong>PDFをドロップ</strong><span>ファイル選択、ドラッグ＆ドロップ、またはサンプルPDFを読み込んでください。</span></div>}
+        {!pdf && <div className="drop"><strong>PDFをドロップ</strong><span>ファイル選択、ドラッグ＆ドロップ、またはサンプルPDFを読み込んでください。</span>{sampleLoadError && <span role="alert">{sampleLoadError}</span>}</div>}
         <div className="page" style={{ width: pageSize.width, height: pageSize.height, left: `calc(50% - ${pageSize.width / 2}px)`, top: `calc(50% - ${pageSize.height / 2}px)`, transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})` }}><canvas ref={canvasRef} />{shouldRenderTextLayer(mode) && <div ref={textRef} className="textLayer" data-pdf-text-layer="true" />}
           <svg className="markupLayer">{[...currentMarkups, ...(draft ? [draft] : [])].map((m) => { const stroke = colors[m.color]; return <g key={m.id} onPointerDown={(e) => e.stopPropagation()} onClick={(e) => { e.stopPropagation(); setSelected(m.id); }} className={selected === m.id ? 'selected' : ''}>{m.type === 'Arrow' ? <line x1={m.rect.x} y1={m.rect.y} x2={m.end?.x ?? m.rect.x + m.rect.width} y2={m.end?.y ?? m.rect.y + m.rect.height} stroke={stroke} markerEnd={`url(#arrow-${m.color})`} /> : m.type === 'Cloud' ? <path d={`M${m.rect.x},${m.rect.y + m.rect.height * 0.5} C${m.rect.x},${m.rect.y} ${m.rect.x + m.rect.width * 0.25},${m.rect.y} ${m.rect.x + m.rect.width * 0.3},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width * 0.45},${m.rect.y - 2} ${m.rect.x + m.rect.width * 0.65},${m.rect.y} ${m.rect.x + m.rect.width * 0.7},${m.rect.y + m.rect.height * 0.15} C${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.1} ${m.rect.x + m.rect.width},${m.rect.y + m.rect.height * 0.9} ${m.rect.x + m.rect.width * 0.72},${m.rect.y + m.rect.height * 0.85} C${m.rect.x + m.rect.width * 0.62},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.38},${m.rect.y + m.rect.height} ${m.rect.x + m.rect.width * 0.28},${m.rect.y + m.rect.height * 0.85} C${m.rect.x},${m.rect.y + m.rect.height * 0.9} ${m.rect.x},${m.rect.y + m.rect.height * 0.55} ${m.rect.x},${m.rect.y + m.rect.height * 0.5} Z`} fill="none" stroke={stroke} /> : m.type === 'Text comment' ? <text x={m.rect.x} y={m.rect.y + 16} fill={stroke}>{m.comment || 'Text comment'}</text> : <rect x={m.rect.x} y={m.rect.y} width={m.rect.width} height={m.rect.height} fill="none" stroke={stroke} />}{m.type !== 'Text comment' && m.comment && <text x={m.rect.x + 4} y={m.rect.y + 16} fill={stroke}>{m.comment}</text>}</g>;})}<defs>{Object.entries(colors).map(([name, stroke]) => <marker key={name} id={`arrow-${name}`} markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill={stroke} /></marker>)}</defs></svg></div>
       </section>

@@ -55,6 +55,42 @@ Mode CのCopilot Contextは高さ約32pxの`pre`として常に全文をDOMに�
 
 GitHub ActionsのCIは実装済みです。`.github/workflows/ci.yml` により、mainへのpushとPull Requestで実行されます。実行環境は `ubuntu-latest`、Node.js 20で、npmキャッシュを使用します。手順は `npm ci`、`npm run lint`、`npm run test`、`npm run build` です。
 
+
+## GitHub Pages deployment
+
+### 利用者
+
+- 会社PCにNode.jsは不要です。
+- Microsoft EdgeでGitHub PagesのデプロイURLを開きます。
+- `Load PDF`からローカルPDFを選択して利用します。
+- 選択したPDFは、このアプリ自身のサーバーへアップロードしません。
+- PDFの処理はブラウザ内で行います。
+- Edge Copilotによるページ内容の利用は、Microsoft 365と会社の管理ポリシーに従います。
+
+このアプリはPDFアップロード用のサーバーやAPIを持ちません。コード確認時点で、ユーザーが選択したPDFを外部送信するためのfetch、XHR、WebSocket、フォーム送信は実装されていません。
+
+### 管理者・開発者
+
+mainへマージ後、GitHub上で以下を設定・確認してください。
+
+1. Repository Settingsを開く
+2. Pagesを開く
+3. Build and deploymentのSourceをGitHub Actionsにする
+4. Actionsタブで`Deploy GitHub Pages` workflowを確認する
+5. deployment URLを開く
+
+公開URLの形式例: `https://g00dk0nd0u.github.io/pdf_assistant/`
+
+実際のURLはGitHub Actionsのdeployment output、またはSettings > Pagesで確認してください。
+
+### 注意事項
+
+- GitHub Pagesの利用可否はGitHubプランとリポジトリ設定に依存します。
+- リポジトリvisibilityは自動変更しません。
+- `public`フォルダーへ会社の機密PDFを追加しないでください。
+- `public/sample-edge-copilot.pdf`は検証用サンプルだけにしてください。
+- GitHub Pagesサイト自体の公開範囲を社内ルールに照らして確認してください。
+
 ## Microsoft Edgeでの検証手順
 
 1. `npm run dev` でアプリを起動し、EdgeでローカルURLを開く。
