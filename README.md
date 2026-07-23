@@ -13,8 +13,13 @@ Microsoft Edge Copilotサイドバーが、Webアプリ内PDFのCanvas、PDF.js 
 ## 起動・確認コマンド
 
 ```bash
-npm install
+npm ci
 npm run dev
+```
+
+品質確認コマンド:
+
+```bash
 npm run lint
 npm run test
 npm run build
@@ -36,13 +41,19 @@ Mode CのCopilot Contextは高さ約32pxの`pre`として常に全文をDOMに�
 
 - Vite + React + TypeScript + Mozilla PDF.js
 - PDF.js Canvasレンダリング、Text Layer選択/コピー
+- Select Text / Draw Markupモードの切り替えによる、本文選択とマークアップ描画の分離
 - 複数ページ、前後ページ移動、ページ番号入力
 - ホイールでカーソル中心ズーム、中央ボタンドラッグでパン、25%〜800%ズーム
 - Fit to Width、Reset View
 - Rectangle / Arrow / Cloud / Text comment の検証用マークアップ
+- Pointer Events対応、pointercancel時の未確定マークアップ破棄
 - Mode Cで現在ページ本文、マークアップ、座標を読みやすいpreテキストに出力
 - DOM検証情報、コピー、JSONテストレポート保存
 - モード別のCopilot回答・評価入力欄
+
+## GitHub Actions CI
+
+GitHub ActionsのCIは実装済みです。`.github/workflows/ci.yml` により、mainへのpushとPull Requestで実行されます。実行環境は `ubuntu-latest`、Node.js 20で、npmキャッシュを使用します。手順は `npm ci`、`npm run lint`、`npm run test`、`npm run build` です。
 
 ## Microsoft Edgeでの検証手順
 
@@ -106,3 +117,27 @@ npm run generate:sample-pdf
 - Cloudは検証用の簡易SVGです。
 - Edge Copilotや組織ポリシーの仕様変更により、同じDOMでも読み取り結果が変わる可能性があります。
 - このアプリはCopilotによる読み取り可否を断定せず、3方式の比較検証を支援します。
+
+## 現在のステータス
+
+完了済み:
+
+- 3表示モードの基本実装
+- PDF読み込みとページ操作
+- ズーム、パン、Fit to Width、Reset View
+- Select Text / Draw Markup
+- Rectangle / Arrow / Cloud / Text comment
+- Pointer Events対応
+- pointercancel時の未確定マークアップ破棄
+- Canvas描画とText Layer描画の分離
+- ページまたはPDF切り替え時の古いText Layer削除
+- package-lock.jsonによる依存関係固定
+- lint / test / buildの実行環境
+- GitHub Actionsによる自動CI
+
+今後の検証項目:
+
+- Microsoft Edge Copilotでの3モード実地比較
+- 同じPDF、同じページ、同じ質問を使った比較
+- 実際の業務PDFでの検証
+- Edgeや組織ポリシーによる結果差の確認
