@@ -42,6 +42,7 @@ export default function App() {
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<Markup | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [contextRevision, setContextRevision] = useState(1);
   const [evaluations, setEvaluations] = useState<EvaluationsByMode>(createInitialEvaluations);
   const [domMetrics, setDomMetrics] = useState<DomMetrics>({ canvasCount: 0, textLayerContainerCount: 0, textLayerSpanCount: 0, domPdfTextLength: 0, extractedTextLength: 0, contextDomLength: 0, currentMarkupCount: 0 });
   const [textLayerSource, setTextLayerSource] = useState<TextLayerSource | null>(null);
@@ -58,7 +59,10 @@ export default function App() {
 
   const currentMarkups = useMemo(() => markups.filter((m) => m.page === page), [markups, page]);
   const currentEvaluation = evaluations[mode];
-  const context = useMemo(() => generateCopilotContext({ fileName, page, totalPages, mode, zoom, currentPageText: pageText, markups }), [fileName, page, totalPages, mode, zoom, pageText, markups]);
+  const contextStateSignature = useMemo(() => JSON.stringify({ fileName, page, totalPages, pageText, markups, pageSize, zoom, mode }), [fileName, page, totalPages, pageText, markups, pageSize, zoom, mode]);
+  useEffect(() => { setContextRevision((revision) => revision + 1); }, [contextStateSignature]);
+  const refreshCopilotContext = useCallback(() => { setContextRevision((revision) => revision + 1); }, []);
+  const context = useMemo(() => generateCopilotContext({ fileName, page, totalPages, mode, zoom, currentPageText: pageText, markups, pageSize, revision: contextRevision }), [fileName, page, totalPages, mode, zoom, pageText, markups, pageSize, contextRevision]);
   const transform = useMemo(() => ({ viewerSize, pageSize, zoom, pan }), [viewerSize, pageSize, zoom, pan]);
 
   const measureDom = useCallback(() => {
@@ -247,12 +251,12 @@ export default function App() {
       </section>
       <aside className="inspector">
         <section className="panelSection"><h3>Markup Properties</h3><label>Interaction Mode<select value={interactionMode} onChange={(e) => setInteractionMode(e.target.value as InteractionMode)}>{interactionModes.map((m)=><option key={m}>{m}</option>)}</select></label><label>Markup Tool<select value={tool} onChange={(e) => setTool(e.target.value as MarkupType)}>{(['Rectangle','Arrow','Cloud','Text comment'] as MarkupType[]).map((t)=><option key={t}>{t}</option>)}</select></label><label>Color<select value={color} onChange={(e) => setColor(e.target.value as MarkupColor)}>{(['Red','Blue','Green'] as MarkupColor[]).map((c)=><option key={c}>{c}</option>)}</select></label><label>Comment<textarea value={comment} onChange={(e)=>setComment(e.target.value)} /></label><button className="dangerButton" onClick={deleteSelected}>Delete Selected</button></section>
-        <section className="panelSection"><h3>Actions</h3><button className="primaryButton" onClick={()=>copy(pageText)}>Copy Current Page Text</button><button className="secondaryButton" onClick={()=>copy(context)}>Copy Copilot Context</button><button className="secondaryButton" onClick={downloadReport}>Download Test Report</button></section>
+        <section className="panelSection"><h3>Actions</h3><button className="primaryButton" onClick={()=>copy(pageText)}>Copy Current Page Text</button><button className="secondaryButton" onClick={()=>copy(context)}>Copy Copilot Context</button><button className="secondaryButton" onClick={refreshCopilotContext} disabled={!shouldRenderCopilotContext(mode)}>Refresh Copilot Context</button><button className="secondaryButton" onClick={downloadReport}>Download Test Report</button></section>
         <section className="panelSection"><h3>DOM Inspection</h3><div className="domGrid"><span>Canvas count</span><b>{domMetrics.canvasCount}</b><span>Text Layer container count</span><b>{domMetrics.textLayerContainerCount}</b><span>Text Layer span count</span><b>{domMetrics.textLayerSpanCount}</b><span>DOM PDF text chars</span><b>{domMetrics.domPdfTextLength}</b><span>Extracted PDF text chars</span><b>{domMetrics.extractedTextLength}</b><span>Copilot Context DOM chars</span><b>{domMetrics.contextDomLength}</b><span>Current markup count</span><b>{domMetrics.currentMarkupCount}</b></div></section>
         <section className="panelSection"><h3>Copilot Evaluation: {modeLabel(mode)}</h3><textarea placeholder="Copilot回答" value={currentEvaluation.copilotAnswer} onChange={(e)=>updateEvaluation({ copilotAnswer: e.target.value })} />{[['pdfTextReadable','PDF本文を読めた'],['japaneseReadable','日本語を読めた'],['drawingRecognized','図面内容を認識した'],['markupTypeReadable','マークアップ種類を読めた'],['markupCommentReadable','マークアップコメントを読めた'],['coordinateReadable','座標情報を読めた'],['hallucinationOrMisrecognition','誤認識があった']] .map(([key,label]) => <label className="checkRow" key={key}><input type="checkbox" checked={Boolean(currentEvaluation[key as keyof typeof currentEvaluation])} onChange={(e)=>updateEvaluation({ [key]: e.target.checked })} /> {label}</label>)}<textarea placeholder="自由記述メモ" value={currentEvaluation.notes} onChange={(e)=>updateEvaluation({ notes: e.target.value })} /></section>
       </aside>
     </main>
-    {shouldRenderCopilotContext(mode) && <footer className="contextDrawer"><button className="secondaryButton" onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse' : 'Expand'} Copilot Context</button><pre ref={contextRef} className={expanded ? 'expanded' : ''}>{context}</pre></footer>}
+    {shouldRenderCopilotContext(mode) && <footer className="contextDrawer"><button className="secondaryButton" onClick={() => setExpanded(!expanded)}>{expanded ? 'Collapse' : 'Expand'} Copilot Context</button><pre key={contextRevision} ref={contextRef} className={expanded ? 'expanded' : ''}>{context}</pre></footer>}
     <div className="statusBar"><span>{fileName || 'No file loaded'}</span><span>Page {page} / {totalPages || 0}</span><span>Zoom {Math.round(zoom * 100)}%</span><span>{interactionMode}</span><span>{modeLabel(mode)}</span><span>Markups {currentMarkups.length}</span></div>
   </div>;
 }
